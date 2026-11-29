@@ -116,6 +116,13 @@ create policy "자기가 올린 사진만 지울 수 있음"
 
 -- 수정(update) 정책은 일부러 만들지 않습니다.
 
+-- API 권한: 표를 자동으로 공개하지 않는 프로젝트에서도 동작하도록 직접 준다.
+-- (실제로 무엇을 보고·올리고·지울 수 있는지는 위의 RLS 정책이 정합니다)
+grant usage on schema public to authenticated;
+grant select on public.family_members to authenticated;
+grant select, insert, delete on public.photos to authenticated;
+revoke all on public.family_members, public.photos from anon;
+
 -- 3) 사진 파일 저장소 -----------------------------------------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('photos', 'photos', false, 10485760, array['image/jpeg', 'image/webp', 'image/png'])

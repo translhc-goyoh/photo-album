@@ -9,7 +9,7 @@
   2. 앨범 이름을 바꾸거나 늘리고 싶으면 ALBUMS 를 고치세요.
 */
 
-const SUPABASE_URL = "https://여기에-프로젝트-주소.supabase.co";
-const SUPABASE_KEY = "여기에-publishable-키";
+const SUPABASE_URL = "https://yuoxnhpnvewmieybslve.supabase.co";
+const SUPABASE_KEY = "sb_publishable_Y_f4Vu51Bhjbhe6N2NV_IA_VCOGA7t_";
 
 const ALBUMS = ["여행", "일상", "계절"];
