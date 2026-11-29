@@ -259,6 +259,25 @@
     }
     .tab[aria-pressed="true"]::after { transform: scaleX(1); }
 
+    .tab-add {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 44px;
+      padding: 0 12px;
+      border: 1px dashed var(--line);
+      border-radius: 999px;
+      background: none;
+      color: var(--muted);
+      font-size: 14px;
+      cursor: pointer;
+      transition: color .2s ease, border-color .2s ease;
+    }
+    .tab-add:hover { color: var(--rose); border-color: var(--rose); }
+    .tab-add svg { width: 14px; height: 14px; }
+
+    .empty .link-btn { display: block; margin: 6px auto 0; }
+
     .tab-count {
       font-size: 12px;
       color: var(--muted);
@@ -726,7 +745,10 @@
         <nav class="tabs" id="tabs" aria-label="앨범"></nav>
         <p class="hint">사진은 가족만 볼 수 있어요. 내가 올린 사진은 크게 보기에서 지울 수 있어요.</p>
         <ul class="wall" id="wall" aria-label="사진 목록"></ul>
-        <p class="empty" id="empty" hidden>아직 사진이 없어요. ‘사진 붙이기’로 첫 사진을 올려 보세요.</p>
+        <div class="empty" id="empty" hidden>
+          <p>아직 사진이 없어요. ‘사진 붙이기’로 첫 사진을 올려 보세요.</p>
+          <button type="button" class="link-btn" id="deleteAlbumBtn" hidden>이 빈 앨범 지우기</button>
+        </div>
       </section>
     </main>
 
@@ -786,6 +808,26 @@
     </form>
   </dialog>
 
+  <!-- 앨범 추가 -->
+  <dialog class="sheet" id="albumDlg" aria-labelledby="albumTitle">
+    <form id="albumForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="albumTitle">앨범 추가</h2>
+        <p>새 앨범은 가족 모두에게 보여요. 사진이 없는 앨범은 만든 사람이 지울 수 있어요.</p>
+      </div>
+      <div class="sheet-body">
+        <label class="field"><span>앨범 이름 (20자까지)</span>
+          <input class="input" type="text" id="albumName" maxlength="20" autocomplete="off" required>
+        </label>
+      </div>
+      <div class="sheet-foot">
+        <p class="form-error" id="albumError" role="alert"></p>
+        <button type="button" class="btn btn-ghost" id="albumCancel">취소</button>
+        <button type="submit" class="btn" id="albumSubmit">만들기</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- 비밀번호 변경 -->
   <dialog class="sheet" id="pwDlg" aria-labelledby="pwTitle">
     <form id="pwForm" novalidate>
@@ -836,9 +878,21 @@
     var URL_TTL = 6 * 60 * 60; // 서명 주소 유효 시간(초)
     var COLUMNS = "id,owner_id,uploader_name,title,album,taken_on,image_path,thumb_path,width,height,created_at";
 
-    var albums = (typeof ALBUMS !== "undefined" && Array.isArray(ALBUMS) && ALBUMS.length)
-      ? ALBUMS.map(String) : ["일상"];
-    var DEFAULT_ALBUM = albums.indexOf("일상") !== -1 ? "일상" : albums[0];
+    var ALBUM_COLUMNS = "name,created_by,creator_name,created_at";
+
+    // 앨범 목록은 DB(albums 표)에서 불러온다. 가족 누구나 추가할 수 있다.
+    var albums = [];        // [{ name, created_by, creator_name, created_at }]
+    var albumsLoaded = false;
+
+    function albumNameList() { return albums.map(function (a) { return a.name; }); }
+    function findAlbum(name) {
+      for (var i = 0; i < albums.length; i++) if (albums[i].name === name) return albums[i];
+      return null;
+    }
+    function defaultAlbum() {
+      var names = albumNameList();
+      return names.indexOf("일상") !== -1 ? "일상" : (names[0] || "");
+    }
 
     /* ───── 도우미 ───── */
     function $(id) { return document.getElementById(id); }
@@ -884,6 +938,11 @@
 
     function friendlyError(err) {
       var msg = (err && (err.message || err.error_description || err.error)) || String(err || "");
+      var code = err && err.code;
+      if (/too many albums/i.test(msg)) return "앨범은 50개까지 만들 수 있어요.";
+      if (code === "23505" && /albums/i.test(msg)) return "이미 있는 앨범 이름이에요.";
+      if (code === "23503" || /photos_album_fkey/i.test(msg)) return "그 앨범이 지워졌어요. 다른 앨범을 골라 주세요.";
+      if (code === "23514") return "이름이나 날짜 형식을 확인해 주세요.";
       if (/Invalid login credentials/i.test(msg)) return "이메일 또는 비밀번호가 맞지 않아요.";
       if (/Email not confirmed/i.test(msg)) return "아직 확인되지 않은 계정이에요. 관리자에게 말해 주세요.";
       if (/rate limit|too many/i.test(msg)) return "시도가 너무 많아요. 잠시 뒤에 다시 해 주세요.";
@@ -918,8 +977,7 @@
     var list = [];
     var urls = {};          // 저장 경로 → { url, exp }
     var lastLoad = 0;
-    var current = storageGet();
-    if (current !== ALL && albums.indexOf(current) === -1) current = ALL;
+    var current = storageGet() || ALL;   // 앨범 목록을 불러온 뒤 없는 이름이면 '전체'로
 
     function isMine(p) { return !!me && p.owner_id === me.id; }
 
@@ -947,7 +1005,7 @@
       if (uid === sessionUid) { if (session) me = session.user; return; }
       sessionUid = uid;
       me = session ? session.user : null;
-      photos = []; urls = {};
+      photos = []; urls = {}; albums = []; albumsLoaded = false;
 
       if (!uid) { show("loginView"); return; }
 
@@ -1032,10 +1090,16 @@
     /* ───── 사진 불러오기 ───── */
     async function loadPhotos() {
       var uid = sessionUid;
-      var res = await sb.from("photos").select(COLUMNS).order("created_at", { ascending: false }).limit(2000);
+      var both = await Promise.all([
+        sb.from("photos").select(COLUMNS).order("created_at", { ascending: false }).limit(2000),
+        sb.from("albums").select(ALBUM_COLUMNS).order("created_at", { ascending: true }).order("name", { ascending: true })
+      ]);
       if (sessionUid !== uid) return;
-      if (res.error) { toast(friendlyError(res.error)); return; }
+      var res = both[0], al = both[1];
+      if (res.error || al.error) { toast(friendlyError(res.error || al.error)); return; }
       photos = res.data || [];
+      albums = al.data || [];
+      albumsLoaded = true;
       lastLoad = Date.now();
       await signUrls(photos);
       if (sessionUid !== uid) return;
@@ -1071,7 +1135,7 @@
     // 다른 가족이 올린 사진을 보려고 다시 들어왔을 때 새로 불러오기
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState !== "visible" || !me || $("albumView").hidden) return;
-      if (!lb.hidden || $("uploadDlg").open) return;
+      if (!lb.hidden || $("uploadDlg").open || $("albumDlg").open) return;
       if (Date.now() - lastLoad > 60 * 1000) loadPhotos();
     });
 
@@ -1082,25 +1146,32 @@
     }
 
     function albumNames() {
-      var names = albums.slice();
+      var names = albumNameList();
       photos.forEach(function (p) { if (names.indexOf(p.album) === -1) names.push(p.album); });
       return [ALL].concat(names);
     }
 
     function renderTabs() {
       var names = albumNames();
-      if (names.indexOf(current) === -1) current = ALL;
+      // 앨범 목록을 다 불러온 뒤에만 '없는 앨범' 판단 (그 전엔 기억해 둔 탭을 지키기)
+      if (albumsLoaded && names.indexOf(current) === -1) current = ALL;
       $("tabs").innerHTML = names.map(function (name) {
         return '<button type="button" class="tab" data-album="' + esc(name) + '" aria-pressed="' + (name === current) + '">' +
           '<span class="tab-name">' + esc(name) + '</span>' +
           '<span class="tab-count" aria-label="' + countOf(name) + '장">' + countOf(name) + '</span>' +
           '</button>';
-      }).join("");
+      }).join("") + (albumsLoaded
+        ? '<button type="button" class="tab-add" id="albumAddBtn">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>' +
+            '앨범 추가</button>'
+        : "");
     }
 
     function renderWall() {
       list = current === ALL ? photos.slice() : photos.filter(function (p) { return p.album === current; });
       $("empty").hidden = list.length > 0;
+      var a = findAlbum(current);
+      $("deleteAlbumBtn").hidden = !(list.length === 0 && a && me && a.created_by === me.id);
       $("wall").innerHTML = list.map(function (p, i) {
         var cls = "card";
         if (i % 3 === 0) cls += " taped";
@@ -1135,8 +1206,72 @@
     }
 
     $("tabs").addEventListener("click", function (e) {
+      if (e.target.closest("#albumAddBtn")) { openAlbumDialog(); return; }
       var tab = e.target.closest(".tab");
       if (tab) selectAlbum(tab.getAttribute("data-album"));
+    });
+
+    /* ───── 앨범 추가 · 빈 앨범 지우기 ───── */
+    var albumDlg = $("albumDlg");
+
+    function openAlbumDialog() {
+      $("albumForm").reset();
+      $("albumError").textContent = "";
+      albumDlg.showModal();
+      $("albumName").focus();
+    }
+    $("albumCancel").addEventListener("click", function () { albumDlg.close(); });
+
+    $("albumForm").addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var name = $("albumName").value.replace(/\s+/g, " ").trim();
+      var errEl = $("albumError");
+      if (!name) { errEl.textContent = "앨범 이름을 적어 주세요."; return; }
+      if (name.length > 20) { errEl.textContent = "20자까지 적을 수 있어요."; return; }
+      if (name === ALL) { errEl.textContent = "‘전체’는 쓸 수 없는 이름이에요."; return; }
+      if (findAlbum(name)) { errEl.textContent = "이미 있는 앨범 이름이에요."; return; }
+      $("albumSubmit").disabled = true;
+      try {
+        var res = await sb.from("albums").insert({ name: name }).select(ALBUM_COLUMNS).single();
+        if (res.error) { errEl.textContent = friendlyError(res.error); return; }
+        albums.push(res.data);
+        albumDlg.close();
+        current = res.data.name;
+        storageSet(current);
+        renderTabs();
+        renderWall();
+        toast("‘" + res.data.name + "’ 앨범을 만들었어요.");
+      } catch (err) {
+        errEl.textContent = friendlyError(err);
+      } finally {
+        $("albumSubmit").disabled = false;
+      }
+    });
+
+    $("deleteAlbumBtn").addEventListener("click", async function () {
+      var a = findAlbum(current);
+      if (!a || !me || a.created_by !== me.id) return;
+      if (!window.confirm("‘" + a.name + "’ 앨범을 지울까요?")) return;
+      var btn = $("deleteAlbumBtn");
+      btn.disabled = true;
+      try {
+        var res = await sb.from("albums").delete().eq("name", a.name).select("name");
+        if (res.error) throw res.error;
+        if (!res.data || !res.data.length) {
+          toast("지울 수 없어요. 그새 누가 사진을 올렸는지 확인해 주세요.");
+          loadPhotos();
+          return;
+        }
+        albums = albums.filter(function (x) { return x.name !== a.name; });
+        current = ALL;
+        storageSet(ALL);
+        renderAll();
+        toast("앨범을 지웠어요.");
+      } catch (err) {
+        toast(friendlyError(err));
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     $("wall").addEventListener("error", function (e) {
@@ -1266,12 +1401,17 @@
     var pending = [];
     var uploading = false;
 
-    $("uploadAlbum").innerHTML = albums.map(function (a) {
-      return '<option value="' + esc(a) + '">' + esc(a) + '</option>';
-    }).join("");
+    function fillAlbumSelect() {
+      $("uploadAlbum").innerHTML = albumNameList().map(function (name) {
+        return '<option value="' + esc(name) + '">' + esc(name) + '</option>';
+      }).join("");
+      var names = albumNameList();
+      $("uploadAlbum").value = current !== ALL && names.indexOf(current) !== -1 ? current : defaultAlbum();
+    }
 
     function openUpload(fileList) {
-      if (!me || $("albumView").hidden || uploading) return;
+      if (!me || $("albumView").hidden || uploading || !albumsLoaded) return;
+      if (!albums.length) { toast("먼저 ‘앨범 추가’로 앨범을 만들어 주세요."); return; }
       var all = Array.prototype.slice.call(fileList || []);
       var files = all.filter(function (f) { return f && /^image\//.test(f.type); });
       var skipped = all.length - files.length;
@@ -1293,7 +1433,7 @@
       if (tooBig) notes.push("40MB가 넘는 파일 " + tooBig + "개는 뺐어요.");
       if (all.length - skipped - tooBig > MAX_FILES) notes.push("한 번에 " + MAX_FILES + "장까지 올릴 수 있어요.");
       if (!pending.length) { toast(notes[0] || "이미지 파일만 올릴 수 있어요."); return; }
-      $("uploadAlbum").value = current !== ALL && albums.indexOf(current) !== -1 ? current : DEFAULT_ALBUM;
+      if (!uploadDlg.open) fillAlbumSelect();
       $("uploadError").textContent = notes.join(" ");
       renderPending();
       if (!uploadDlg.open) uploadDlg.showModal();

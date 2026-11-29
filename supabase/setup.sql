@@ -123,6 +123,97 @@ grant select on public.family_members to authenticated;
 grant select, insert, delete on public.photos to authenticated;
 revoke all on public.family_members, public.photos from anon;
 
+-- 2-1) 앨범 (가족이 직접 추가) ---------------------------------
+create table if not exists public.albums (
+  name         text primary key check (
+                 char_length(name) between 1 and 20
+                 and name = btrim(name)
+                 and name !~ '[[:cntrl:]]'
+                 and name <> '전체'
+               ),
+  created_by   uuid default auth.uid() references auth.users (id) on delete set null,
+  creator_name text not null default '',
+  created_at   timestamptz not null default now()
+);
+
+alter table public.albums enable row level security;
+
+-- 처음 앨범 3개 (관리자가 만든 것이라 웹에서는 지울 수 없음)
+insert into public.albums (name, created_at) values
+  ('여행', '2026-01-01 00:00:00+00'),
+  ('일상', '2026-01-01 00:00:01+00'),
+  ('계절', '2026-01-01 00:00:02+00')
+on conflict (name) do nothing;
+
+-- 이미 올라간 사진의 앨범도 목록에 넣기
+insert into public.albums (name)
+select distinct p.album from public.photos p
+on conflict (name) do nothing;
+
+-- 사진은 목록에 있는 앨범에만 넣을 수 있게
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'photos_album_fkey' and conrelid = 'public.photos'::regclass
+  ) then
+    alter table public.photos
+      add constraint photos_album_fkey foreign key (album)
+      references public.albums (name) on update cascade on delete restrict;
+  end if;
+end;
+$$;
+
+-- 만든 사람은 서버가 채우고, 앨범 수는 50개까지
+create or replace function public.albums_fill_creator()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is not null then
+    if (select count(*) from public.albums) >= 50 then
+      raise exception 'too many albums' using errcode = 'check_violation';
+    end if;
+    new.created_by := auth.uid();
+    new.creator_name := coalesce(public.my_family_name(), '');
+    new.created_at := now();
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists albums_fill_creator on public.albums;
+create trigger albums_fill_creator
+  before insert on public.albums
+  for each row execute function public.albums_fill_creator();
+
+drop policy if exists "가족은 앨범을 볼 수 있음" on public.albums;
+create policy "가족은 앨범을 볼 수 있음"
+  on public.albums for select
+  to authenticated
+  using (public.is_family());
+
+drop policy if exists "가족은 앨범을 만들 수 있음" on public.albums;
+create policy "가족은 앨범을 만들 수 있음"
+  on public.albums for insert
+  to authenticated
+  with check (public.is_family() and created_by = auth.uid());
+
+drop policy if exists "자기가 만든 빈 앨범만 지울 수 있음" on public.albums;
+create policy "자기가 만든 빈 앨범만 지울 수 있음"
+  on public.albums for delete
+  to authenticated
+  using (
+    public.is_family()
+    and created_by = auth.uid()
+    and not exists (select 1 from public.photos p where p.album = albums.name)
+  );
+
+grant select, insert, delete on public.albums to authenticated;
+revoke all on public.albums from anon;
+
 -- 3) 사진 파일 저장소 -----------------------------------------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('photos', 'photos', false, 10485760, array['image/jpeg', 'image/webp', 'image/png'])
